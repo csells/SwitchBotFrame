@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+
+# environment variables
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# generated images
+generated/
+
+# editor / OS
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# logs
+*.log
+npm-debug.log*
+
+# misc
+.pi/
+Icon*
