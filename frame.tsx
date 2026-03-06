@@ -14,86 +14,77 @@ const STYLES = [
 ];
 
 export default function SwitchBotFrame() {
-  const [token, setToken] = useState("");
-  const [secret, setSecret] = useState("");
   const [deviceId, setDeviceId] = useState("");
-  const [allDevices, setAllDevices] = useState([]);
+  const [allDevices, setAllDevices] = useState<any[]>([]);
   const [selectedStyle, setSelectedStyle] = useState(STYLES[0].id);
   const [prompt, setPrompt] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [currentImage, setCurrentImage] = useState("");
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem("switchbot_token");
-    const savedSecret = localStorage.getItem("switchbot_secret");
     const savedDeviceId = localStorage.getItem("switchbot_deviceId");
-    if (savedToken) setToken(savedToken);
-    if (savedSecret) setSecret(savedSecret);
     if (savedDeviceId) {
       setDeviceId(savedDeviceId);
-      // Auto-fetch current image on load
-      setTimeout(() => getStatus(savedToken, savedSecret, savedDeviceId), 500);
+      setTimeout(() => getStatus(savedDeviceId), 500);
     }
   }, []);
 
-  const saveCredentials = () => {
-    localStorage.setItem("switchbot_token", token);
-    localStorage.setItem("switchbot_secret", secret);
-    if (deviceId) localStorage.setItem("switchbot_deviceId", deviceId);
+  const api = async (body: Record<string, unknown>) => {
+    const res = await fetch("/api/switchbot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return res.json();
   };
 
   const findDevices = async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/switchbot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "getDevices", token, secret }),
-      });
-      const data = await res.json();
+      const data = await api({ action: "getDevices" });
       console.log("findDevices response:", data);
-      if (data.body && data.body.deviceList) {
+      if (data.body?.deviceList) {
         setAllDevices(data.body.deviceList);
         const frame = data.body.deviceList.find(
-          (d) => d.deviceType === "AI Art Frame" || d.deviceName.toLowerCase().includes("frame")
+          (d: any) =>
+            d.deviceType === "AI Art Frame" ||
+            d.deviceName?.toLowerCase().includes("frame")
         );
-        if (frame) setDeviceId(frame.deviceId);
+        if (frame) {
+          setDeviceId(frame.deviceId);
+          localStorage.setItem("switchbot_deviceId", frame.deviceId);
+        }
       } else {
-        setError(`Error: ${data.error || data.message || JSON.stringify(data)}`);
+        setError(data.error || data.message || JSON.stringify(data));
       }
-    } catch (e) {
-      setError(`Error: ${e.message}`);
+    } catch (e: any) {
+      setError(e.message);
     }
     setLoading(false);
   };
 
-  const getStatus = async (t = token, s = secret, d = deviceId) => {
+  const getStatus = async (d = deviceId) => {
     if (!d) return;
     setLoading(true);
-    setError("");
     try {
-      const res = await fetch("/api/switchbot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "getDeviceStatus", token: t, secret: s, deviceId: d }),
-      });
-      const data = await res.json();
+      const data = await api({ action: "getDeviceStatus", deviceId: d });
       console.log("Device status:", data);
-      
       if (data.body) {
-        // AI Art Frame returns the current image URL in different fields
-        const imgUrl = data.body.pictureUrl || data.body.imageUrl || data.body.displayUrl || data.body.url;
-        if (imgUrl) {
-          setCurrentImage(imgUrl);
-        }
+        const imgUrl =
+          data.body.pictureUrl ||
+          data.body.imageUrl ||
+          data.body.displayUrl ||
+          data.body.url;
+        if (imgUrl) setCurrentImage(imgUrl);
       }
-    } catch (e) {
-      setError(`Error: ${e.message}`);
+    } catch (e: any) {
+      setError(e.message);
     }
     setLoading(false);
   };
@@ -102,13 +93,9 @@ export default function SwitchBotFrame() {
     if (!deviceId) return;
     setLoading(true);
     try {
-      await fetch("/api/switchbot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "artFrameNextImage", token, secret, deviceId }),
-      });
+      await api({ action: "artFrameNextImage", deviceId });
       setTimeout(() => getStatus(), 500);
-    } catch (e) {
+    } catch (e: any) {
       setError(e.message);
     }
     setLoading(false);
@@ -118,16 +105,50 @@ export default function SwitchBotFrame() {
     if (!deviceId) return;
     setLoading(true);
     try {
-      await fetch("/api/switchbot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "artFramePrevImage", token, secret, deviceId }),
-      });
+      await api({ action: "artFramePrevImage", deviceId });
       setTimeout(() => getStatus(), 500);
-    } catch (e) {
+    } catch (e: any) {
       setError(e.message);
     }
     setLoading(false);
+  };
+
+  const generateArt = async () => {
+    if (!prompt.trim()) {
+      setError("Please enter a description for the image");
+      return;
+    }
+
+    setGenerating(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const data = await api({
+        action: deviceId ? "generateAndUpload" : "generate",
+        deviceId: deviceId || undefined,
+        prompt: prompt.trim(),
+        style: selectedStyle,
+      });
+      console.log("generate response:", data);
+
+      if (data.success && data.imageData) {
+        setCurrentImage(data.imageData);
+        setPrompt("");
+        if (data.uploadSkipped) {
+          setSuccess("Image generated! " + data.uploadSkipped);
+        } else if (data.switchBotResult) {
+          setSuccess("Image generated and sent to your frame!");
+        } else {
+          setSuccess("Image generated!");
+        }
+      } else {
+        setError(data.error || data.message || JSON.stringify(data));
+      }
+    } catch (e: any) {
+      setError(e.message);
+    }
+    setGenerating(false);
   };
 
   const uploadImage = async () => {
@@ -142,32 +163,24 @@ export default function SwitchBotFrame() {
 
     setUploading(true);
     setError("");
+    setSuccess("");
 
     try {
-      const res = await fetch("/api/switchbot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "artFrameImageUpload",
-          token,
-          secret,
-          deviceId,
-          imageUrl: imageUrl.trim(),
-        }),
+      const data = await api({
+        action: "artFrameImageUpload",
+        deviceId,
+        imageUrl: imageUrl.trim(),
       });
-      const data = await res.json();
-      
+
       if (data.statusCode === 100) {
-        setError("");
+        setSuccess("Image uploaded to frame!");
         setImageUrl("");
         setTimeout(() => getStatus(), 1000);
-      } else if (data.error) {
-        setError(data.error);
       } else {
-        setError(JSON.stringify(data));
+        setError(data.error || data.message || JSON.stringify(data));
       }
-    } catch (e) {
-      setError(`Error: ${e.message}`);
+    } catch (e: any) {
+      setError(e.message);
     }
     setUploading(false);
   };
@@ -185,84 +198,81 @@ export default function SwitchBotFrame() {
           </div>
         )}
 
-        {/* Current Display */}
+        {success && (
+          <div className="bg-green-900/50 border border-green-500 rounded-lg p-4 mb-6">
+            {success}
+          </div>
+        )}
+
+        {/* Current Display / Generated Preview */}
         {currentImage && (
           <div className="bg-zinc-800 rounded-xl p-6 mb-6">
-            <h2 className="text-xl font-semibold mb-4">📺 Currently Displaying</h2>
+            <h2 className="text-xl font-semibold mb-4">📺 Preview</h2>
             <div className="rounded-lg overflow-hidden bg-black">
-              <img src={currentImage} alt="Current frame" className="w-full h-auto" />
+              <img
+                src={currentImage}
+                alt="Current frame"
+                className="w-full h-auto"
+              />
             </div>
           </div>
         )}
 
-        {/* Credentials Section */}
+        {/* Device Selection */}
         <div className="bg-zinc-800 rounded-xl p-6 mb-6">
-          <h2 className="text-xl font-semibold mb-4">🔐 Credentials</h2>
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm text-zinc-400 mb-1">Token</label>
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                className="w-full bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
-                placeholder="Enter your SwitchBot token"
-              />
+          <h2 className="text-xl font-semibold mb-4">📡 Device</h2>
+          <div className="flex gap-3 items-end">
+            <div className="flex-1">
+              {allDevices.length > 0 ? (
+                <>
+                  <label className="block text-sm text-zinc-400 mb-1">
+                    Select Device
+                  </label>
+                  <select
+                    value={deviceId}
+                    onChange={(e) => {
+                      setDeviceId(e.target.value);
+                      localStorage.setItem(
+                        "switchbot_deviceId",
+                        e.target.value
+                      );
+                    }}
+                    className="w-full bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
+                  >
+                    <option value="">Select your AI Art Frame</option>
+                    {allDevices.map((d: any) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.deviceName} ({d.deviceType})
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : deviceId ? (
+                <p className="text-zinc-400 text-sm py-2">
+                  Using saved device:{" "}
+                  <code className="text-zinc-300">{deviceId}</code>
+                </p>
+              ) : (
+                <p className="text-zinc-400 text-sm py-2">
+                  Click to discover your SwitchBot devices
+                </p>
+              )}
             </div>
-            <div>
-              <label className="block text-sm text-zinc-400 mb-1">Secret Key</label>
-              <input
-                type="password"
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-                className="w-full bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
-                placeholder="Enter your SwitchBot secret"
-              />
-            </div>
-            <div className="flex gap-3">
-              <button
-                onClick={saveCredentials}
-                className="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg transition"
-              >
-                Save Credentials
-              </button>
-              <button
-                onClick={findDevices}
-                disabled={!token || !secret || loading}
-                className="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-lg transition disabled:opacity-50"
-              >
-                {loading ? "Loading..." : "Find My AI Art Frame"}
-              </button>
-            </div>
+            <button
+              onClick={findDevices}
+              disabled={loading}
+              className="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-lg transition disabled:opacity-50 whitespace-nowrap"
+            >
+              {loading ? "Searching..." : "Find My Frame"}
+            </button>
           </div>
-
-          {allDevices.length > 0 && (
-            <div className="mt-4">
-              <label className="block text-sm text-zinc-400 mb-1">Select Device</label>
-              <select
-                value={deviceId}
-                onChange={(e) => {
-                  setDeviceId(e.target.value);
-                  localStorage.setItem("switchbot_deviceId", e.target.value);
-                }}
-                className="w-full bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 outline-none"
-              >
-                <option value="">Select your AI Art Frame</option>
-                {allDevices.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.deviceName} ({d.deviceType})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
         </div>
 
         {/* Controls */}
         {deviceId && (
           <div className="bg-zinc-800 rounded-xl p-6 mb-6">
             <h2 className="text-xl font-semibold mb-4">🎮 Controls</h2>
-            <div className="flex gap-3 justify-center mb-4">
+            <div className="flex gap-3 justify-center">
               <button
                 onClick={prevImage}
                 disabled={loading}
@@ -291,20 +301,28 @@ export default function SwitchBotFrame() {
         {/* AI Generation Section */}
         <div className="bg-zinc-800 rounded-xl p-6 mb-6">
           <h2 className="text-xl font-semibold mb-4">🎨 Generate AI Art</h2>
-          
+
           <div className="mb-4">
-            <label className="block text-sm text-zinc-400 mb-1">What do you want to see?</label>
+            <label className="block text-sm text-zinc-400 mb-1">
+              What do you want to see?
+            </label>
             <input
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && prompt.trim() && !generating)
+                  generateArt();
+              }}
               className="w-full bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-purple-500 outline-none"
               placeholder="A cat sitting on a windowsill..."
             />
           </div>
 
           <div className="mb-4">
-            <label className="block text-sm text-zinc-400 mb-2">Choose a style</label>
+            <label className="block text-sm text-zinc-400 mb-2">
+              Choose a style
+            </label>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
               {STYLES.map((style) => (
                 <button
@@ -324,80 +342,58 @@ export default function SwitchBotFrame() {
           </div>
 
           <button
-            onClick={async () => {
-              if (!prompt.trim()) {
-                setError("Please enter a description for the image");
-                return;
-              }
-              if (!deviceId) {
-                setError("Please find your AI Art Frame first");
-                return;
-              }
-              setGenerating(true);
-              setError("");
-              try {
-                const res = await fetch("/api/switchbot", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    action: "generateAndUpload",
-                    token,
-                    secret,
-                    deviceId,
-                    prompt: prompt.trim(),
-                    style: selectedStyle,
-                  }),
-                });
-                const data = await res.json();
-                console.log("generateAndUpload response:", data);
-                if (data.success && data.imageUrl) {
-                  setCurrentImage(data.imageUrl);
-                  setPrompt("");
-                } else {
-                  setError(data.error || data.message || JSON.stringify(data));
-                }
-              } catch (e) {
-                setError(`Error: ${e.message}`);
-              }
-              setGenerating(false);
-            }}
-            disabled={!deviceId || !prompt.trim() || generating}
+            onClick={generateArt}
+            disabled={!prompt.trim() || generating}
             className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 px-4 py-3 rounded-lg font-semibold transition disabled:opacity-50"
           >
-            {generating ? "✨ Generating..." : "✨ Generate with Zo & Upload"}
+            {generating
+              ? "✨ Generating..."
+              : deviceId
+                ? "✨ Generate & Send to Frame"
+                : "✨ Generate Image"}
           </button>
         </div>
 
         {/* Manual URL Upload */}
-        <div className="bg-zinc-800 rounded-xl p-6">
-          <h2 className="text-xl font-semibold mb-4">🔗 Or Upload from URL</h2>
-          <div className="flex gap-3">
-            <input
-              type="url"
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              className="flex-1 bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-green-500 outline-none"
-              placeholder="https://example.com/image.jpg"
-            />
-            <button
-              onClick={uploadImage}
-              disabled={uploading || !deviceId || !imageUrl}
-              className="bg-green-600 hover:bg-green-700 px-6 py-2 rounded-lg transition disabled:opacity-50"
-            >
-              {uploading ? "Uploading..." : "Upload"}
-            </button>
+        {deviceId && (
+          <div className="bg-zinc-800 rounded-xl p-6 mb-6">
+            <h2 className="text-xl font-semibold mb-4">
+              🔗 Upload from URL
+            </h2>
+            <div className="flex gap-3">
+              <input
+                type="url"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && imageUrl.trim() && !uploading)
+                    uploadImage();
+                }}
+                className="flex-1 bg-zinc-700 rounded-lg px-4 py-2 focus:ring-2 focus:ring-green-500 outline-none"
+                placeholder="https://example.com/image.jpg"
+              />
+              <button
+                onClick={uploadImage}
+                disabled={uploading || !imageUrl}
+                className="bg-green-600 hover:bg-green-700 px-6 py-2 rounded-lg transition disabled:opacity-50"
+              >
+                {uploading ? "Uploading..." : "Upload"}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Help */}
-        <div className="mt-6 text-center text-zinc-500 text-sm">
-          <p>Need help getting your credentials?</p>
-          <ol className="mt-2 text-left bg-zinc-800/50 rounded-lg p-4">
-            <li>1. Open the SwitchBot app</li>
-            <li>2. Go to Profile → Preferences → App Version</li>
-            <li>3. Tap version number 10 times to enable Developer Options</li>
-            <li>4. Copy your Token and Secret Key</li>
-          </ol>
+        <div className="text-center text-zinc-500 text-sm">
+          <p>
+            Credentials are configured in your server's{" "}
+            <code className="text-zinc-400">.env</code> file.
+          </p>
+          <p className="mt-1">
+            See{" "}
+            <code className="text-zinc-400">.env.example</code> for setup
+            instructions.
+          </p>
         </div>
       </div>
     </div>

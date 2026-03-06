@@ -1,155 +1,213 @@
 import crypto from "crypto";
-import https from "https";
+import { writeFile, mkdir } from "fs/promises";
+import { join } from "path";
 
-function generateSignature(token, secret, t, nonce) {
+function generateSignature(
+  token: string,
+  secret: string,
+  t: number,
+  nonce: string
+) {
   const stringToSign = token + t + nonce;
-  const signature = crypto
+  return crypto
     .createHmac("sha256", secret)
     .update(stringToSign)
     .digest("base64");
-  return signature;
 }
 
-async function switchBotRequest(token, secret, endpoint, method = "GET", body = null) {
+async function switchBotRequest(
+  endpoint: string,
+  method = "GET",
+  body: unknown = null
+) {
+  const token = process.env.SWITCHBOT_TOKEN;
+  const secret = process.env.SWITCHBOT_SECRET;
+  if (!token || !secret) {
+    throw new Error(
+      "SWITCHBOT_TOKEN and SWITCHBOT_SECRET must be set in .env"
+    );
+  }
+
   const t = Date.now();
   const nonce = crypto.randomUUID();
   const sign = generateSignature(token, secret, t, nonce);
 
-  const headers = {
+  const headers: Record<string, string> = {
     Authorization: token,
     "Content-Type": "application/json",
-    sign: sign,
-    nonce: nonce,
+    sign,
+    nonce,
     t: t.toString(),
   };
 
   const url = `https://api.switch-bot.com/v1.1${endpoint}`;
-  
-  const options = { method, headers };
+  const options: RequestInit = { method, headers };
   if (body) options.body = JSON.stringify(body);
 
   const res = await fetch(url, options);
   return res.json();
 }
 
-function callZoApi(prompt) {
-  return new Promise((resolve, reject) => {
-    const data = JSON.stringify({
-      input: prompt,
-      model_name: "vercel:minimax/minimax-m2.5"
-    });
-    
-    const req = https.request({
-      hostname: "api.zo.computer",
-      path: "/zo/ask",
+async function generateImage(
+  prompt: string
+): Promise<{ base64: string; mimeType: string }> {
+  const apiKey = process.env.GOOGLE_API_KEY;
+  if (!apiKey) {
+    throw new Error("GOOGLE_API_KEY must be set in .env");
+  }
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent?key=${apiKey}`,
+    {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Length": data.length,
-        "Authorization": `Bearer ${process.env.ZO_API_KEY}`
-      }
-    }, (res) => {
-      let body = "";
-      res.on("data", chunk => body += chunk);
-      res.on("end", () => resolve(body));
-    });
-    
-    req.on("error", reject);
-    req.write(data);
-    req.end();
-  });
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Google API error ${res.status}: ${err}`);
+  }
+
+  const data = await res.json();
+  const parts = data.candidates?.[0]?.content?.parts;
+  if (!parts) {
+    throw new Error(
+      "Unexpected Google API response: " + JSON.stringify(data).slice(0, 500)
+    );
+  }
+
+  for (const part of parts) {
+    if (part.inlineData) {
+      return {
+        base64: part.inlineData.data,
+        mimeType: part.inlineData.mimeType,
+      };
+    }
+  }
+
+  throw new Error("Google API returned no image data");
 }
 
-export default async function handler(c) {
+export default async function handler(c: any) {
   try {
-    const { action, token, secret, prompt, style, deviceId, imageUrl } = await c.req.json();
+    const { action, deviceId, prompt, style, imageUrl } = await c.req.json();
 
-    if (!token || !secret) {
-      return c.json({ error: "Missing token or secret" }, 400);
-    }
+    // --- Image generation ---
+    if (action === "generate" || action === "generateAndUpload") {
+      if (!prompt) return c.json({ error: "Missing prompt" }, 400);
 
-    if (action === "generateAndUpload" && prompt && deviceId) {
-      // Generate image using Zo's image generation
-      const fullPrompt = `A beautiful ${style} style artwork: ${prompt}. High quality, detailed, suitable for display on a digital art frame.`;
-      
-      // Call our own image generation endpoint
-      const generateReq = await fetch("https://api.zo.computer/v1/images/generations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${process.env.ZO_API_KEY}`
-        },
-        body: JSON.stringify({
-          prompt: fullPrompt,
-          model: "black-forest-labs/flux-pro"
-        })
-      });
-      
-      const generateData = await generateReq.json();
-      
-      if (generateData.data && generateData.data[0] && generateData.data[0].url) {
-        const imageUrl = generateData.data[0].url;
-        
-        // Upload to SwitchBot
-        const result = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
+      const fullPrompt = `A beautiful ${style || "artistic"} style artwork: ${prompt}. High quality, detailed, suitable for display on a digital art frame.`;
+      const { base64, mimeType } = await generateImage(fullPrompt);
+
+      // Save to disk so it can be served via URL
+      const ext = mimeType === "image/jpeg" ? "jpg" : "png";
+      const filename = `${Date.now()}.${ext}`;
+      await mkdir("generated", { recursive: true });
+      await writeFile(
+        join("generated", filename),
+        Buffer.from(base64, "base64")
+      );
+
+      const imageData = `data:${mimeType};base64,${base64}`;
+
+      // If just generating (no upload), return the image
+      if (action === "generate" || !deviceId) {
+        return c.json({ success: true, imageData, filename });
+      }
+
+      // Upload to SwitchBot frame
+      const publicBase = process.env.PUBLIC_URL;
+      if (!publicBase) {
+        return c.json({
+          success: true,
+          imageData,
+          filename,
+          uploadSkipped:
+            "PUBLIC_URL not set — image generated but not uploaded to frame. Set PUBLIC_URL in .env to enable uploads.",
+        });
+      }
+
+      const publicImageUrl = `${publicBase}/generated/${filename}`;
+      const result = await switchBotRequest(
+        `/devices/${deviceId}/commands`,
+        "POST",
+        {
           command: "artFrameImageUpload",
           parameter: "url",
           commandType: "command",
-          commandData: { url: imageUrl }
-        });
-        
-        return c.json({ success: true, imageUrl, switchBotResult: result });
-      }
-      
-      return c.json({ error: "Failed to generate image", details: generateData }, 500);
+          commandData: { url: publicImageUrl },
+        }
+      );
+
+      return c.json({
+        success: true,
+        imageData,
+        filename,
+        switchBotResult: result,
+      });
     }
 
+    // --- SwitchBot device actions ---
     if (action === "getDevices") {
-      const data = await switchBotRequest(token, secret, "/devices");
-      return c.json(data);
-    } else if (action === "getDeviceStatus") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/status`);
-      return c.json(data);
-    } else if (action === "artFrameImageUpload") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
-        command: "artFrameImageUpload",
-        parameter: "url",
-        commandType: "command",
-        commandData: { url: imageUrl }
-      });
-      return c.json(data);
-    } else if (action === "artFramePlay") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
-        command: "artFramePlay",
-        parameter: "default",
-        commandType: "command"
-      });
-      return c.json(data);
-    } else if (action === "artFrameNextImage") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
-        command: "artFrameNextImage",
-        parameter: "default",
-        commandType: "command"
-      });
-      return c.json(data);
-    } else if (action === "artFramePrevImage") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
-        command: "artFramePrevImage",
-        parameter: "default",
-        commandType: "command"
-      });
-      return c.json(data);
-    } else if (action === "artFrameSetBrightness") {
-      const data = await switchBotRequest(token, secret, `/devices/${deviceId}/commands`, "POST", {
-        command: "artFrameSetBrightness",
-        parameter: "50",
-        commandType: "command"
-      });
-      return c.json(data);
+      return c.json(await switchBotRequest("/devices"));
+    }
+
+    if (action === "getDeviceStatus") {
+      if (!deviceId) return c.json({ error: "Missing deviceId" }, 400);
+      return c.json(await switchBotRequest(`/devices/${deviceId}/status`));
+    }
+
+    if (action === "artFrameImageUpload") {
+      if (!deviceId || !imageUrl)
+        return c.json({ error: "Missing deviceId or imageUrl" }, 400);
+      return c.json(
+        await switchBotRequest(`/devices/${deviceId}/commands`, "POST", {
+          command: "artFrameImageUpload",
+          parameter: "url",
+          commandType: "command",
+          commandData: { url: imageUrl },
+        })
+      );
+    }
+
+    // --- Frame control commands ---
+    const frameCommands: Record<string, { command: string; parameter: string }> =
+      {
+        artFramePlay: { command: "artFramePlay", parameter: "default" },
+        artFrameNextImage: {
+          command: "artFrameNextImage",
+          parameter: "default",
+        },
+        artFramePrevImage: {
+          command: "artFramePrevImage",
+          parameter: "default",
+        },
+        artFrameSetBrightness: {
+          command: "artFrameSetBrightness",
+          parameter: "50",
+        },
+      };
+
+    if (frameCommands[action]) {
+      if (!deviceId) return c.json({ error: "Missing deviceId" }, 400);
+      const cmd = frameCommands[action];
+      return c.json(
+        await switchBotRequest(`/devices/${deviceId}/commands`, "POST", {
+          command: cmd.command,
+          parameter: cmd.parameter,
+          commandType: "command",
+        })
+      );
     }
 
     return c.json({ error: `Unknown action: ${action}` }, 400);
-  } catch (e) {
+  } catch (e: any) {
+    console.error("API error:", e);
     return c.json({ error: e.message }, 500);
   }
 }
