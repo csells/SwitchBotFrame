@@ -1,6 +1,4 @@
 import crypto from "crypto";
-import { writeFile, mkdir } from "fs/promises";
-import { join } from "path";
 
 function generateSignature(
   token: string,
@@ -51,9 +49,9 @@ async function switchBotRequest(
 async function generateImage(
   prompt: string
 ): Promise<{ base64: string; mimeType: string }> {
-  const apiKey = process.env.GOOGLE_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error("GOOGLE_API_KEY must be set in .env");
+    throw new Error("GEMINI_API_KEY must be set in .env");
   }
 
   const res = await fetch(
@@ -93,6 +91,38 @@ async function generateImage(
   throw new Error("Google API returned no image data");
 }
 
+async function uploadToImgbb(
+  base64: string
+): Promise<string> {
+  const apiKey = process.env.IMGBB_API_KEY;
+  if (!apiKey) {
+    throw new Error("IMGBB_API_KEY must be set in .env");
+  }
+
+  const form = new URLSearchParams();
+  form.append("key", apiKey);
+  form.append("image", base64);
+
+  const res = await fetch("https://api.imgbb.com/1/upload", {
+    method: "POST",
+    body: form,
+  });
+
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`imgbb upload error ${res.status}: ${err}`);
+  }
+
+  const data = await res.json();
+  if (!data.success || !data.data?.url) {
+    throw new Error(
+      "imgbb upload failed: " + JSON.stringify(data).slice(0, 500)
+    );
+  }
+
+  return data.data.url;
+}
+
 export default async function handler(c: any) {
   try {
     const { action, deviceId, prompt, style, imageUrl } = await c.req.json();
@@ -104,35 +134,17 @@ export default async function handler(c: any) {
       const fullPrompt = `A beautiful ${style || "artistic"} style artwork: ${prompt}. High quality, detailed, suitable for display on a digital art frame.`;
       const { base64, mimeType } = await generateImage(fullPrompt);
 
-      // Save to disk so it can be served via URL
-      const ext = mimeType === "image/jpeg" ? "jpg" : "png";
-      const filename = `${Date.now()}.${ext}`;
-      await mkdir("generated", { recursive: true });
-      await writeFile(
-        join("generated", filename),
-        Buffer.from(base64, "base64")
-      );
-
       const imageData = `data:${mimeType};base64,${base64}`;
 
-      // If just generating (no upload), return the image
+      // Upload to imgbb to get a public URL
+      const publicUrl = await uploadToImgbb(base64);
+
+      // If just generating (no frame upload), return the image
       if (action === "generate" || !deviceId) {
-        return c.json({ success: true, imageData, filename });
+        return c.json({ success: true, imageData, publicUrl });
       }
 
       // Upload to SwitchBot frame
-      const publicBase = process.env.PUBLIC_URL;
-      if (!publicBase) {
-        return c.json({
-          success: true,
-          imageData,
-          filename,
-          uploadSkipped:
-            "PUBLIC_URL not set — image generated but not uploaded to frame. Set PUBLIC_URL in .env to enable uploads.",
-        });
-      }
-
-      const publicImageUrl = `${publicBase}/generated/${filename}`;
       const result = await switchBotRequest(
         `/devices/${deviceId}/commands`,
         "POST",
@@ -140,14 +152,14 @@ export default async function handler(c: any) {
           command: "artFrameImageUpload",
           parameter: "url",
           commandType: "command",
-          commandData: { url: publicImageUrl },
+          commandData: { url: publicUrl },
         }
       );
 
       return c.json({
         success: true,
         imageData,
-        filename,
+        publicUrl,
         switchBotResult: result,
       });
     }

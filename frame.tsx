@@ -135,9 +135,7 @@ export default function SwitchBotFrame() {
       if (data.success && data.imageData) {
         setCurrentImage(data.imageData);
         setPrompt("");
-        if (data.uploadSkipped) {
-          setSuccess("Image generated! " + data.uploadSkipped);
-        } else if (data.switchBotResult) {
+        if (data.switchBotResult) {
           setSuccess("Image generated and sent to your frame!");
         } else {
           setSuccess("Image generated!");
@@ -352,6 +350,20 @@ export default function SwitchBotFrame() {
                 ? "✨ Generate & Send to Frame"
                 : "✨ Generate Image"}
           </button>
+
+          <p className="mt-3 text-xs text-zinc-500 text-center">
+            ⚠️ Generated images are uploaded to{" "}
+            <a
+              href="https://imgbb.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-zinc-400"
+            >
+              imgbb.com
+            </a>{" "}
+            and will be <strong className="text-zinc-400">publicly accessible</strong>.
+            Do not generate anything private or sensitive.
+          </p>
         </div>
 
         {/* Manual URL Upload */}

@@ -10,9 +10,6 @@ dist/
 .env.*.local
 !.env.example
 
-# generated images
-generated/
-
 # editor / OS
 .DS_Store
 *.swp
